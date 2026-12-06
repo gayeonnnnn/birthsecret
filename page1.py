@@ -556,4 +556,16 @@ with col_right:
         naver_data = fetch_naver_horoscope(my_sign)
 
         period_tabs = st.tabs(["오늘", "내일", "이주", "이달"])
-        periods = ["오늘", "내일", "이
+        periods = ["오늘", "내일", "이주", "이달"]
+
+        for tab, period in zip(period_tabs, periods):
+            with tab:
+                category = st.radio(
+                    f"{period} 세부 운세 선택",
+                    ["총운", "재물운", "학업·시험운"],
+                    horizontal=True,
+                    key=f"cat_{period}",
+                )
+                with st.container(border=True):
+                    st.markdown(f"**[{period}의 {category}]**")
+                    st.write(naver_data[period][category])
