@@ -181,97 +181,136 @@ def normalize_jp_text(text: str) -> str:
     )
 
 
-def has_japanese(text: str) -> bool:
-    """히라가나 또는 가타카나가 남아있는지 확인"""
-    return bool(re.search(r"[\u3040-\u30ff]", text))
+def has_korean(text: str) -> bool:
+    """번역 결과에 한글이 실제로 포함되었는지 확인"""
+    return bool(re.search(r"[가-힣]", text))
 
 
-def translate_google_gtx(text: str) -> str:
-    """클라우드 IP에서도 차단되지 않는 구글 번역 공개 엔드포인트 직접 호출"""
+def translate_via_lingva(text: str) -> str:
+    """Lingva 공개 프록시 서버를 통한 번역 (클라우드 IP 우회용)"""
+    encoded = urllib.parse.quote(text)
+    mirrors = [
+        f"https://lingva.ml/api/v1/ja/ko/{encoded}",
+        f"https://lingva.thedaviddelta.com/api/v1/ja/ko/{encoded}",
+        f"https://translate.plausibility.cloud/api/v1/ja/ko/{encoded}",
+    ]
+    for url in mirrors:
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "Mozilla/5.0"}
+            )
+            with urllib.request.urlopen(req, timeout=8, context=SSL_CONTEXT) as res:
+                data = json.loads(res.read().decode("utf-8"))
+                translated = data.get("translation", "")
+                if translated and has_korean(translated):
+                    return translated
+        except Exception:
+            continue
+    return ""
+
+
+def translate_via_google_gtx(text: str) -> str:
+    """구글 번역 공개 엔드포인트 호출"""
     encoded = urllib.parse.quote(text)
     url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ko&dt=t&q={encoded}"
     req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        },
+        url, headers={"User-Agent": "Mozilla/5.0"}
     )
-    with urllib.request.urlopen(req, timeout=10, context=SSL_CONTEXT) as res:
-        raw = res.read().decode("utf-8")
-        data = json.loads(raw)
-        return "".join(part[0] for part in data[0] if part[0])
+    with urllib.request.urlopen(req, timeout=8, context=SSL_CONTEXT) as res:
+        data = json.loads(res.read().decode("utf-8"))
+        translated = "".join(part[0] for part in data[0] if part[0])
+        if translated and has_korean(translated):
+            return translated
+    return ""
 
 
-def translate_single_safe(text: str) -> str:
-    """3중 폴백 번역 (Google GTX -> GoogleTranslator -> MyMemoryTranslator)"""
+def translate_single_safe(text: str, error_log: list) -> str:
     if not text:
         return ""
 
-    # 1차 시도: Google GTX 직접 호출
+    # 1차: Google GTX
     try:
-        res = translate_google_gtx(text)
-        if res and not has_japanese(res):
+        res = translate_via_google_gtx(text)
+        if res:
             return res
-    except Exception:
-        pass
+    except Exception as e:
+        error_log.append(f"GTX: {e}")
 
-    # 2차 시도: GoogleTranslator
+    # 2차: Lingva 우회 서버
+    try:
+        res = translate_via_lingva(text)
+        if res:
+            return res
+    except Exception as e:
+        error_log.append(f"Lingva: {e}")
+
+    # 3차: deep_translator Google
     if HAS_TRANSLATOR:
         try:
             res = GoogleTranslator(source="ja", target="ko").translate(text)
-            if res and not has_japanese(res):
+            if res and has_korean(res):
                 return res
-        except Exception:
-            pass
+        except Exception as e:
+            error_log.append(f"DeepGoogle: {e}")
 
-        # 3차 시도: MyMemoryTranslator
+        # 4차: deep_translator MyMemory
         try:
-            time.sleep(0.3)
             res = MyMemoryTranslator(source="ja-JP", target="ko-KR").translate(text)
-            if res and "MYMEMORY WARNING" not in res.upper() and not has_japanese(res):
+            if res and "MYMEMORY WARNING" not in res.upper() and has_korean(res):
                 return res
-        except Exception:
-            pass
+        except Exception as e:
+            error_log.append(f"MyMemory: {e}")
 
     return text
 
 
 def translate_batch_jp_to_ko(texts: list) -> list:
-    """일괄 번역 후 일본어가 남아있는 항목만 안전하게 재번역합니다."""
     if not texts:
         return []
 
     cleaned_texts = [normalize_jp_text(t) if t else "" for t in texts]
+    error_log = []
 
-    # 1단계: Google GTX로 줄바꿈 일괄 번역 시도
-    try:
-        non_empty_indices = [i for i, t in enumerate(cleaned_texts) if t]
-        non_empty_texts = [cleaned_texts[i] for i in non_empty_indices]
+    # 1단계: ' ||| ' 구분자로 묶어서 한 번에 번역 시도
+    non_empty_indices = [i for i, t in enumerate(cleaned_texts) if t]
+    non_empty_texts = [cleaned_texts[i] for i in non_empty_indices]
 
-        if non_empty_texts:
-            joined = "\n".join(non_empty_texts)
-            translated_joined = translate_google_gtx(joined)
-            split_results = [line.strip() for line in translated_joined.split("\n") if line.strip()]
+    if non_empty_texts:
+        joined = "\n".join(non_empty_texts)
+        for batch_fn in (translate_via_google_gtx, translate_via_lingva):
+            try:
+                translated_joined = batch_fn(joined)
+                if translated_joined:
+                    split_results = [
+                        line.strip()
+                        for line in translated_joined.split("\n")
+                        if line.strip()
+                    ]
+                    if len(split_results) == len(non_empty_texts):
+                        results = list(cleaned_texts)
+                        for idx, trans in zip(non_empty_indices, split_results):
+                            results[idx] = (
+                                trans
+                                if has_korean(trans)
+                                else translate_single_safe(cleaned_texts[idx], error_log)
+                            )
+                        return results
+            except Exception as e:
+                error_log.append(str(e))
 
-            if len(split_results) == len(non_empty_texts):
-                results = list(cleaned_texts)
-                for idx, trans in zip(non_empty_indices, split_results):
-                    if has_japanese(trans):
-                        results[idx] = translate_single_safe(cleaned_texts[idx])
-                    else:
-                        results[idx] = trans
-                return results
-    except Exception:
-        pass
-
-    # 2단계: 개별 3중 폴백 번역 수행
+    # 2단계: 개별 번역
     results = []
     for text in cleaned_texts:
         if not text:
             results.append("")
         else:
-            time.sleep(0.2)
-            results.append(translate_single_safe(text))
+            time.sleep(0.15)
+            results.append(translate_single_safe(text, error_log))
+
+    # 전부 실패했을 때 원인 표시
+    if error_log and not any(has_korean(r) for r in results if r):
+        st.warning(f"번역 서버 응답 지연/차단 로그: {error_log[0]}")
+
     return results
 
 
