@@ -9,7 +9,6 @@ import urllib.request
 import pandas as pd
 import streamlit as st
 
-# deep_translator 설치 여부 확인 및 임포트
 try:
     from deep_translator import GoogleTranslator, MyMemoryTranslator
     HAS_TRANSLATOR = True
@@ -187,27 +186,52 @@ def has_japanese(text: str) -> bool:
     return bool(re.search(r"[\u3040-\u30ff]", text))
 
 
+def translate_google_gtx(text: str) -> str:
+    """클라우드 IP에서도 차단되지 않는 구글 번역 공개 엔드포인트 직접 호출"""
+    encoded = urllib.parse.quote(text)
+    url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ko&dt=t&q={encoded}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        },
+    )
+    with urllib.request.urlopen(req, timeout=10, context=SSL_CONTEXT) as res:
+        raw = res.read().decode("utf-8")
+        data = json.loads(raw)
+        return "".join(part[0] for part in data[0] if part[0])
+
+
 def translate_single_safe(text: str) -> str:
-    """Google 번역 실패 또는 일본어 잔존 시 MyMemory 번역기로 이중 폴백"""
+    """3중 폴백 번역 (Google GTX -> GoogleTranslator -> MyMemoryTranslator)"""
     if not text:
         return ""
 
-    # 1차 시도: GoogleTranslator
+    # 1차 시도: Google GTX 직접 호출
     try:
-        res = GoogleTranslator(source="ja", target="ko").translate(text)
+        res = translate_google_gtx(text)
         if res and not has_japanese(res):
             return res
     except Exception:
         pass
 
-    # 2차 시도: MyMemoryTranslator (구글 차단 시 대체)
-    try:
-        time.sleep(0.3)
-        res = MyMemoryTranslator(source="ja-JP", target="ko-KR").translate(text)
-        if res and "MYMEMORY WARNING" not in res.upper() and not has_japanese(res):
-            return res
-    except Exception:
-        pass
+    # 2차 시도: GoogleTranslator
+    if HAS_TRANSLATOR:
+        try:
+            res = GoogleTranslator(source="ja", target="ko").translate(text)
+            if res and not has_japanese(res):
+                return res
+        except Exception:
+            pass
+
+        # 3차 시도: MyMemoryTranslator
+        try:
+            time.sleep(0.3)
+            res = MyMemoryTranslator(source="ja-JP", target="ko-KR").translate(text)
+            if res and "MYMEMORY WARNING" not in res.upper() and not has_japanese(res):
+                return res
+        except Exception:
+            pass
 
     return text
 
@@ -217,28 +241,21 @@ def translate_batch_jp_to_ko(texts: list) -> list:
     if not texts:
         return []
 
-    if not HAS_TRANSLATOR:
-        st.error(
-            "번역 라이브러리(`deep-translator`)가 설치되어 있지 않습니다. 터미널에서 `python -m pip install deep-translator`를 실행해 주세요."
-        )
-        return texts
-
     cleaned_texts = [normalize_jp_text(t) if t else "" for t in texts]
 
-    # 1단계: 구분자(\n)로 합쳐서 단 1번의 요청으로 번역 시도 (차단 최소화)
+    # 1단계: Google GTX로 줄바꿈 일괄 번역 시도
     try:
         non_empty_indices = [i for i, t in enumerate(cleaned_texts) if t]
         non_empty_texts = [cleaned_texts[i] for i in non_empty_indices]
 
         if non_empty_texts:
             joined = "\n".join(non_empty_texts)
-            translated_joined = GoogleTranslator(source="ja", target="ko").translate(joined)
+            translated_joined = translate_google_gtx(joined)
             split_results = [line.strip() for line in translated_joined.split("\n") if line.strip()]
 
             if len(split_results) == len(non_empty_texts):
                 results = list(cleaned_texts)
                 for idx, trans in zip(non_empty_indices, split_results):
-                    # 여전히 일본어가 남아있으면 개별 이중 번역 수행
                     if has_japanese(trans):
                         results[idx] = translate_single_safe(cleaned_texts[idx])
                     else:
@@ -247,13 +264,13 @@ def translate_batch_jp_to_ko(texts: list) -> list:
     except Exception:
         pass
 
-    # 2단계: 일괄 번역이 어긋난 경우 개별 이중 번역 수행
+    # 2단계: 개별 3중 폴백 번역 수행
     results = []
     for text in cleaned_texts:
         if not text:
             results.append("")
         else:
-            time.sleep(0.25)
+            time.sleep(0.2)
             results.append(translate_single_safe(text))
     return results
 
@@ -432,11 +449,6 @@ def fetch_naver_horoscope(sign: str) -> dict:
 # UI 레이아웃 구성
 # ---------------------------------------------------------
 init_db()
-
-if not HAS_TRANSLATOR:
-    st.warning(
-        "⚠️ `deep_translator` 패키지가 설치되지 않아 일본어 원문으로 표시될 수 있습니다."
-    )
 
 with st.sidebar:
     st.header("1. 내 정보 & 운세 설정")
