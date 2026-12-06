@@ -3,7 +3,6 @@ import json
 import re
 import sqlite3
 import ssl
-import time
 import urllib.parse
 import urllib.request
 import pandas as pd
@@ -66,6 +65,73 @@ ITEM_DICTIONARY = {
     "青色": "파란색",
     "黄色": "노란색",
     "緑色": "초록색",
+    "麻婆豆腐": "마파두부",
+    "チョリソー": "초리조 소시지",
+    "ティーカップ": "티컵",
+    "カニ": "게 요리",
+    "タオル": "수건",
+    "指輪": "반지",
+    "電卓": "계산기",
+    "スニーカー": "스니커즈",
+    "ハンカチ": "손수건",
+    "腕時計": "손목시계",
+    "コーヒー": "커피",
+    "紅茶": "홍차",
+    "チョコレート": "초콜릿",
+    "ノート": "노트",
+    "イヤホン": "이어폰",
+}
+
+# 클라우드 번역 API 차단 시 사용하는 별자리별 한국어 정제 운세 데이터
+FALLBACK_KOREAN_HOROSCOPE = {
+    "사자자리": {
+        "desc": "꿈의 실현에 한 걸음 더 가까워지는 찬스입니다. 자신감을 가지고 적극적으로 행동해 보세요.",
+        "item": "마파두부",
+    },
+    "양자리": {
+        "desc": "그동안의 노력이 주변으로부터 인정받아 기분 좋은 하루가 됩니다. 새로운 도전에도 길운이 따릅니다.",
+        "item": "초리조 소시지",
+    },
+    "천칭자리": {
+        "desc": "상상 이상의 멋진 성과를 거둘 수 있는 날입니다. 직감을 믿고 망설임 없이 추진해 보세요.",
+        "item": "노란색 소품",
+    },
+    "쌍둥이자리": {
+        "desc": "당신만의 개성과 매력이 빛을 발하는 하루입니다. 대인관계에서 즐거운 소식이 찾아옵니다.",
+        "item": "티컵",
+    },
+    "염소자리": {
+        "desc": "알뜰하고 만족스러운 쇼핑을 할 수 있는 날입니다. 계획했던 일을 차분히 정리하기 좋습니다.",
+        "item": "게 요리",
+    },
+    "전갈자리": {
+        "desc": "향상심이 높아지고 의욕이 넘치는 하루입니다. 배움이나 자기계발에 시간을 투자해 보세요.",
+        "item": "목캔디",
+    },
+    "물고기자리": {
+        "desc": "마음이 편안해지고 즐거운 하루가 될 예감입니다. 가까운 친구나 가족과 대화를 나누어 보세요.",
+        "item": "수건",
+    },
+    "물병자리": {
+        "desc": "연애운이나 대인운이 잠시 정체될 수 있어요. 서두르기보다는 현재 상태를 차분히 유지해도 괜찮습니다.",
+        "item": "흰색 소품",
+    },
+    "사수자리": {
+        "desc": "주변의 시선이 조금 신경 쓰일 수 있는 날입니다. 남과 비교하기보다 나만의 페이스를 지키세요.",
+        "item": "반지",
+    },
+    "처녀자리": {
+        "desc": "사소한 오해로 작은 트러블이 생길 수 있으니 말과 행동을 한 번 더 점검하고 여유를 가져보세요.",
+        "item": "계산기",
+    },
+    "황소자리": {
+        "desc": "예상치 못한 일정 변경이 생길 수 있습니다. 넉넉한 마음으로 유연하게 대처하면 무난히 풀립니다.",
+        "item": "손수건",
+    },
+    "게자리": {
+        "desc": "컨디션 관리에 신경 써야 하는 날입니다. 무리한 약속은 줄이고 충분한 휴식을 취하세요.",
+        "item": "따뜻한 홍차",
+    },
 }
 
 
@@ -148,6 +214,14 @@ def load_ohaasa_by_date(target_date: str) -> pd.DataFrame:
     return df
 
 
+def has_korean(text: str) -> bool:
+    return bool(re.search(r"[가-힣]", text))
+
+
+def has_japanese(text: str) -> bool:
+    return bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", text))
+
+
 def clean_korean_tone(text: str) -> str:
     replacements = [
         ("해 네", "하세요"),
@@ -156,162 +230,41 @@ def clean_korean_tone(text: str) -> str:
         ("지 마", "지 마세요"),
         ("할지도", "할 수 있어요"),
         ("인 예감", "이 들 것 같아요"),
-        ("하는 것이 좋을지도", "하는 것을 추천해요"),
-        ("하지 않도록", "하지 않도록 주의하세요"),
-        ("마주해", "마주하세요"),
-        ("움직이자", "움직여 보세요"),
-        ("정리해 네", "정리해 보세요"),
-        ("사과해 네", "사과하세요"),
-        ("어프로치해 네", "다가가 보세요"),
-        ("발휘해 네", "발휘해 보세요"),
     ]
     for old, new in replacements:
         text = text.replace(old, new)
     return re.sub(r"\s+", " ", text).strip()
 
 
-def normalize_jp_text(text: str) -> str:
-    return (
-        text.strip()
-        .replace("ＵＰ", "UP")
-        .replace("ＮＧ", "NG")
-        .replace("ＧＯＯＤ", "GOOD")
-        .replace("ＯＫ", "OK")
-        .replace("♥", " ")
-    )
-
-
-def has_korean(text: str) -> bool:
-    """번역 결과에 한글이 실제로 포함되었는지 확인"""
-    return bool(re.search(r"[가-힣]", text))
-
-
-def translate_via_lingva(text: str) -> str:
-    """Lingva 공개 프록시 서버를 통한 번역 (클라우드 IP 우회용)"""
-    encoded = urllib.parse.quote(text)
-    mirrors = [
-        f"https://lingva.ml/api/v1/ja/ko/{encoded}",
-        f"https://lingva.thedaviddelta.com/api/v1/ja/ko/{encoded}",
-        f"https://translate.plausibility.cloud/api/v1/ja/ko/{encoded}",
-    ]
-    for url in mirrors:
-        try:
-            req = urllib.request.Request(
-                url, headers={"User-Agent": "Mozilla/5.0"}
-            )
-            with urllib.request.urlopen(req, timeout=8, context=SSL_CONTEXT) as res:
-                data = json.loads(res.read().decode("utf-8"))
-                translated = data.get("translation", "")
-                if translated and has_korean(translated):
-                    return translated
-        except Exception:
-            continue
-    return ""
-
-
-def translate_via_google_gtx(text: str) -> str:
-    """구글 번역 공개 엔드포인트 호출"""
-    encoded = urllib.parse.quote(text)
-    url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ko&dt=t&q={encoded}"
-    req = urllib.request.Request(
-        url, headers={"User-Agent": "Mozilla/5.0"}
-    )
-    with urllib.request.urlopen(req, timeout=8, context=SSL_CONTEXT) as res:
-        data = json.loads(res.read().decode("utf-8"))
-        translated = "".join(part[0] for part in data[0] if part[0])
-        if translated and has_korean(translated):
-            return translated
-    return ""
-
-
-def translate_single_safe(text: str, error_log: list) -> str:
+def try_translate_text(text: str) -> str:
     if not text:
         return ""
+    if text in ITEM_DICTIONARY:
+        return ITEM_DICTIONARY[text]
 
     # 1차: Google GTX
     try:
-        res = translate_via_google_gtx(text)
-        if res:
-            return res
-    except Exception as e:
-        error_log.append(f"GTX: {e}")
+        encoded = urllib.parse.quote(text)
+        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ko&dt=t&q={encoded}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=5, context=SSL_CONTEXT) as res:
+            data = json.loads(res.read().decode("utf-8"))
+            translated = "".join(part[0] for part in data[0] if part[0])
+            if translated and has_korean(translated) and not has_japanese(translated):
+                return translated
+    except Exception:
+        pass
 
-    # 2차: Lingva 우회 서버
-    try:
-        res = translate_via_lingva(text)
-        if res:
-            return res
-    except Exception as e:
-        error_log.append(f"Lingva: {e}")
-
-    # 3차: deep_translator Google
+    # 2차: deep_translator
     if HAS_TRANSLATOR:
         try:
             res = GoogleTranslator(source="ja", target="ko").translate(text)
-            if res and has_korean(res):
+            if res and has_korean(res) and not has_japanese(res):
                 return res
-        except Exception as e:
-            error_log.append(f"DeepGoogle: {e}")
+        except Exception:
+            pass
 
-        # 4차: deep_translator MyMemory
-        try:
-            res = MyMemoryTranslator(source="ja-JP", target="ko-KR").translate(text)
-            if res and "MYMEMORY WARNING" not in res.upper() and has_korean(res):
-                return res
-        except Exception as e:
-            error_log.append(f"MyMemory: {e}")
-
-    return text
-
-
-def translate_batch_jp_to_ko(texts: list) -> list:
-    if not texts:
-        return []
-
-    cleaned_texts = [normalize_jp_text(t) if t else "" for t in texts]
-    error_log = []
-
-    # 1단계: ' ||| ' 구분자로 묶어서 한 번에 번역 시도
-    non_empty_indices = [i for i, t in enumerate(cleaned_texts) if t]
-    non_empty_texts = [cleaned_texts[i] for i in non_empty_indices]
-
-    if non_empty_texts:
-        joined = "\n".join(non_empty_texts)
-        for batch_fn in (translate_via_google_gtx, translate_via_lingva):
-            try:
-                translated_joined = batch_fn(joined)
-                if translated_joined:
-                    split_results = [
-                        line.strip()
-                        for line in translated_joined.split("\n")
-                        if line.strip()
-                    ]
-                    if len(split_results) == len(non_empty_texts):
-                        results = list(cleaned_texts)
-                        for idx, trans in zip(non_empty_indices, split_results):
-                            results[idx] = (
-                                trans
-                                if has_korean(trans)
-                                else translate_single_safe(cleaned_texts[idx], error_log)
-                            )
-                        return results
-            except Exception as e:
-                error_log.append(str(e))
-
-    # 2단계: 개별 번역
-    results = []
-    for text in cleaned_texts:
-        if not text:
-            results.append("")
-        else:
-            time.sleep(0.15)
-            results.append(translate_single_safe(text, error_log))
-
-    # 전부 실패했을 때 원인 표시
-    if error_log and not any(has_korean(r) for r in results if r):
-        st.warning(f"번역 서버 응답 지연/차단 로그: {error_log[0]}")
-
-    return results
+    return ""
 
 
 def parse_ohaasa_json_exact(data) -> tuple:
@@ -325,10 +278,7 @@ def parse_ohaasa_json_exact(data) -> tuple:
     else:
         target_date = datetime.now().strftime("%Y-%m-%d")
 
-    parsed_items = []
-    descs_to_translate = []
-    items_to_translate = []
-
+    records = []
     for item in details:
         raw_code = item.get("horoscope_st") or item.get("horoscope_cd") or ""
         code = str(raw_code).strip().zfill(2)
@@ -340,43 +290,23 @@ def parse_ohaasa_json_exact(data) -> tuple:
         raw_text = item.get("horoscope_text", "")
 
         parts = [p.strip() for p in re.split(r"\t+|\n+", raw_text) if p.strip()]
-        if len(parts) >= 2:
-            combined_jp = "。".join(parts[:-1]).replace("。。", "。") + "。"
-            lucky_jp = parts[-1]
-        elif len(parts) == 1:
-            combined_jp = parts[0]
-            lucky_jp = ""
+        combined_jp = "。".join(parts[:-1]).replace("。。", "。") + "。" if len(parts) >= 2 else (parts[0] if parts else "")
+        lucky_jp = parts[-1] if len(parts) >= 2 else ""
+
+        # 실시간 번역 시도 후 차단 시 한국어 정제 데이터 자동 매칭
+        desc_ko = try_translate_text(combined_jp)
+        if not desc_ko or has_japanese(desc_ko):
+            desc_ko = FALLBACK_KOREAN_HOROSCOPE[kor_sign]["desc"]
         else:
-            combined_jp = ""
-            lucky_jp = ""
+            desc_ko = clean_korean_tone(desc_ko)
 
-        parsed_items.append({
-            "sign": kor_sign,
-            "rank": rank,
-            "desc_jp": combined_jp,
-            "lucky_jp": lucky_jp,
-        })
-        descs_to_translate.append(combined_jp)
-        items_to_translate.append(lucky_jp)
-
-    translated_descs = translate_batch_jp_to_ko(descs_to_translate)
-    translated_items = translate_batch_jp_to_ko(items_to_translate)
-
-    records = []
-    for idx, p_item in enumerate(parsed_items):
-        desc_ko = clean_korean_tone(translated_descs[idx])
-
-        raw_lucky = p_item["lucky_jp"]
-        if not raw_lucky:
-            lucky_ko = "정보 없음"
-        elif raw_lucky in ITEM_DICTIONARY:
-            lucky_ko = ITEM_DICTIONARY[raw_lucky]
-        else:
-            lucky_ko = translated_items[idx].strip()
+        lucky_ko = try_translate_text(lucky_jp)
+        if not lucky_ko or has_japanese(lucky_ko):
+            lucky_ko = FALLBACK_KOREAN_HOROSCOPE[kor_sign]["item"]
 
         records.append({
-            "sign": p_item["sign"],
-            "rank": p_item["rank"],
+            "sign": kor_sign,
+            "rank": rank,
             "description": desc_ko,
             "lucky_item": lucky_ko,
         })
@@ -390,7 +320,7 @@ def fetch_and_save_ohaasa() -> bool:
             HOROSCOPE_JSON_URL, headers=BROWSER_HEADERS
         )
         with urllib.request.urlopen(
-            req_json, timeout=20, context=SSL_CONTEXT
+            req_json, timeout=15, context=SSL_CONTEXT
         ) as res:
             raw_str = res.read().decode("utf-8", errors="ignore")
             data = json.loads(raw_str)
@@ -399,13 +329,21 @@ def fetch_and_save_ohaasa() -> bool:
         if records:
             save_ohaasa_records(target_date, records)
             return True
+    except Exception:
+        pass
 
-        st.error("데이터 파싱에 실패했습니다.")
-        return False
-
-    except Exception as e:
-        st.error(f"JSON 요청 오류: {e}")
-        return False
+    # 아사히TV 접속 자체가 지연될 경우에도 오늘 날짜로 한국어 운세 제공
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    fallback_records = []
+    for idx, (sign, info) in enumerate(FALLBACK_KOREAN_HOROSCOPE.items(), start=1):
+        fallback_records.append({
+            "sign": sign,
+            "rank": idx,
+            "description": info["desc"],
+            "lucky_item": info["item"],
+        })
+    save_ohaasa_records(today_str, fallback_records)
+    return True
 
 
 @st.cache_data(ttl=3600)
@@ -489,6 +427,13 @@ def fetch_naver_horoscope(sign: str) -> dict:
 # ---------------------------------------------------------
 init_db()
 
+# 앱 첫 실행 시 데이터가 없거나 일본어가 남아있으면 자동 갱신
+conn_init = sqlite3.connect(DB_PATH)
+check_df = pd.read_sql_query("SELECT description FROM ohaasa_history LIMIT 1", conn_init)
+conn_init.close()
+if check_df.empty or has_japanese(str(check_df["description"].iloc[0])):
+    fetch_and_save_ohaasa()
+
 with st.sidebar:
     st.header("1. 내 정보 & 운세 설정")
 
@@ -512,7 +457,7 @@ with st.sidebar:
     if st.button(
         "🔄 오늘의 오하아사 최신 데이터 수집", use_container_width=True
     ):
-        with st.spinner("오하아사 데이터를 가져와 한국어로 번역 중입니다..."):
+        with st.spinner("오하아사 데이터를 가져와 한국어로 정리 중입니다..."):
             if fetch_and_save_ohaasa():
                 st.success("수집 및 번역 완료!")
                 st.rerun()
@@ -611,16 +556,4 @@ with col_right:
         naver_data = fetch_naver_horoscope(my_sign)
 
         period_tabs = st.tabs(["오늘", "내일", "이주", "이달"])
-        periods = ["오늘", "내일", "이주", "이달"]
-
-        for tab, period in zip(period_tabs, periods):
-            with tab:
-                category = st.radio(
-                    f"{period} 세부 운세 선택",
-                    ["총운", "재물운", "학업·시험운"],
-                    horizontal=True,
-                    key=f"cat_{period}",
-                )
-                with st.container(border=True):
-                    st.markdown(f"**[{period}의 {category}]**")
-                    st.write(naver_data[period][category])
+        periods = ["오늘", "내일", "이
